@@ -1,0 +1,31 @@
+name: Runner diagnostics
+
+on:
+  push:
+    branches: [runner-diagnostics]
+
+permissions: {}
+
+jobs:
+  linux:
+    if: github.repository == 'valentinojosh/watertally' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify Linux shell
+        run: |
+          echo "Linux runner started"
+          uname -sm
+
+  macos:
+    if: github.repository == 'valentinojosh/watertally' && github.event.repository.private == false
+    runs-on: macos-26-intel
+    timeout-minutes: 5
+    steps:
+      - name: Verify macOS shell and architecture
+        run: |
+          echo "macOS runner started"
+          sw_vers
+          uname -m
+      - name: Report selected Xcode version
+        run: xcodebuild -version
