@@ -23,9 +23,23 @@ enum DebugLaunch {
     }
 
     /// Screenshot scripts wait for this file before capturing.
-    static func markReady() {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("debug-ready")
+    static func markReady(_ marker: String = "debug-ready") {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(marker)
         try? Data("ready".utf8).write(to: url)
+    }
+
+    // The simulator workflow requests each action only after capturing the previous screen.
+    static func waitForEditRequest(_ name: String) async -> Bool {
+        guard has("-demoData"), has("-validateTimeEdit") else { return false }
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(name)
+        for _ in 0..<600 {
+            if FileManager.default.fileExists(atPath: url.path) {
+                try? FileManager.default.removeItem(at: url)
+                return true
+            }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return false }
+        }
+        return false
     }
 
     /// Runs before `AppState` reads storage.

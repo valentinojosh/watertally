@@ -481,6 +481,13 @@ struct HistoryView: View {
                 EditLogView(appState: appState, log: log)
                     .presentationDetents([.medium])
             }
+            #if DEBUG
+            .task {
+                if await DebugLaunch.waitForEditRequest("debug-open") {
+                    editingLog = logs.first
+                }
+            }
+            #endif
             .appScreen(themeColor: appState.themeColor)
         }
     }
@@ -589,6 +596,28 @@ struct EditLogView: View {
             }
             .appScreen(themeColor: appState.themeColor)
             .onAppear { focused = true }
+            #if DEBUG
+            .task {
+                guard DebugLaunch.has("-demoData"), DebugLaunch.has("-validateTimeEdit") else { return }
+                DebugLaunch.markReady("debug-editor")
+                guard await DebugLaunch.waitForEditRequest("debug-save") else { return }
+                let before = appState.logsForDate(log.timestamp)
+                let total = appState.totalFluidOunces(for: log.timestamp)
+                var expected = log
+                expected.timestamp = Calendar.current.date(bySettingHour: 6, minute: 15, second: 0,
+                                                          of: log.timestamp)!
+                time = expected.timestamp
+                save()
+                let after = appState.logsForDate(log.timestamp)
+                let key = appState.dateKey(for: log.timestamp)
+                guard before.count > 1, before.first == log, after.count == before.count,
+                      after.last == expected, appState.totalFluidOunces(for: log.timestamp) == total,
+                      SharedStore.loadLogs()?[key]?.contains(expected) == true else {
+                    fatalError("Demo time edit failed ordering, identity, total or persistence checks")
+                }
+                DebugLaunch.markReady("debug-saved")
+            }
+            #endif
         }
         .disabled(isSaving)
         .interactiveDismissDisabled(isSaving)
