@@ -74,6 +74,25 @@ nonisolated struct WaterLog: Identifiable, Codable, Equatable {
         self.syncedToHealthKit = syncedToHealthKit
     }
 
+    /// The picker supplies only wall-clock time. Keep the exact instant for an unchanged minute.
+    func edited(ounces: Double, time: Date, calendar: Calendar = .current) -> WaterLog? {
+        var result = self
+        let clock = calendar.dateComponents([.hour, .minute], from: time)
+        if clock != calendar.dateComponents([.hour, .minute], from: timestamp) {
+            var parts = calendar.dateComponents([.era, .year, .month, .day], from: timestamp)
+            parts.hour = clock.hour
+            parts.minute = clock.minute
+            // Calendar can normalize a missing hour during a daylight-saving transition.
+            guard let date = calendar.date(from: parts),
+                  calendar.isDate(date, inSameDayAs: timestamp),
+                  calendar.dateComponents([.hour, .minute], from: date) == clock else { return nil }
+            result.timestamp = date
+        }
+        result.fluidOunces = ounces
+        if result != self { result.syncedToHealthKit = false }
+        return result
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, fluidOunces, timestamp, buttonName, syncedToHealthKit
     }

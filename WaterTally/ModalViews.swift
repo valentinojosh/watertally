@@ -525,13 +525,16 @@ struct EditLogView: View {
     let log: WaterLog
     @Environment(\.dismiss) private var dismiss
     @State private var amountText: String
+    @State private var time: Date
+    @State private var isSaving = false
     @State private var errorText: String?
     @FocusState private var focused: Bool
 
     init(appState: AppState, log: WaterLog) {
         self.appState = appState
         self.log = log
-        _amountText = State(initialValue: Volume.number(log.fluidOunces, metric: appState.useMetric))
+        _amountText = State(initialValue: appState.formatNumber(log.fluidOunces))
+        _time = State(initialValue: log.timestamp)
     }
 
     var body: some View {
@@ -539,8 +542,13 @@ struct EditLogView: View {
             VStack(spacing: 22) {
                 VStack(spacing: 4) {
                     Text("Edit entry").font(.title2.bold()).foregroundColor(.white)
-                    Text("\(log.buttonName) · \(log.timestamp.formatted(date: .omitted, time: .shortened))")
-                        .font(.subheadline).foregroundColor(.white.opacity(0.7))
+                    HStack(spacing: 8) {
+                        Text(log.buttonName)
+                            .font(.subheadline).foregroundColor(.white.opacity(0.7))
+                        DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute)
+                            .datePickerStyle(.compact)
+                            .labelsHidden()
+                    }
                 }
                 .padding(.top, 8)
 
@@ -582,6 +590,8 @@ struct EditLogView: View {
             .appScreen(themeColor: appState.themeColor)
             .onAppear { focused = true }
         }
+        .disabled(isSaving)
+        .interactiveDismissDisabled(isSaving)
     }
 
     private func save() {
@@ -589,7 +599,9 @@ struct EditLogView: View {
             errorText = "Enter an amount."
             return
         }
-        let ounces = appState.convertFromDisplayUnit(value)
+        // The display value may be rounded, especially in millilitres.
+        let ounces = amountText == appState.formatNumber(log.fluidOunces)
+            ? log.fluidOunces : appState.convertFromDisplayUnit(value)
         guard ounces >= Limits.minLogOunces else {
             errorText = "Enter at least \(appState.formatVolume(Limits.minLogOunces))."
             return
@@ -598,7 +610,10 @@ struct EditLogView: View {
             errorText = "The maximum is \(appState.formatVolume(Limits.maxLogOunces))."
             return
         }
-        appState.updateLog(id: log.id, newAmount: ounces, date: log.timestamp)
-        dismiss()
+        isSaving = true
+        appState.updateLog(log, newAmount: ounces, time: time) { error in
+            isSaving = false
+            if let error { errorText = error } else { dismiss() }
+        }
     }
 }

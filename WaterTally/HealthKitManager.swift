@@ -90,15 +90,17 @@ final class HealthKitManager: ObservableObject {
 
     /// Deletes Water Tally's own samples for a log. Uses the external id first and falls back to a
     /// tight time/amount match for entries written by early builds that had no external id.
-    func delete(log: WaterLog, completion: @escaping (Bool) -> Void) {
+    func delete(log: WaterLog, allowLegacyMatch: Bool = true, completion: @escaping (Bool) -> Void) {
         guard isAuthorized else { completion(false); return }
 
         let byID = HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeyExternalUUID,
                                                allowedValues: [log.id.uuidString])
-        healthStore.deleteObjects(of: waterType, predicate: byID) { [weak self] success, count, _ in
+        let ours = HKQuery.predicateForObjects(from: HKSource.default())
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [byID, ours])
+        healthStore.deleteObjects(of: waterType, predicate: predicate) { [weak self] success, count, _ in
             guard let self else { return }
-            if success && count > 0 {
-                DispatchQueue.main.async { completion(true) }
+            if !allowLegacyMatch || (success && count > 0) {
+                DispatchQueue.main.async { completion(success && count > 0) }
                 return
             }
             self.deleteLegacySample(for: log, completion: completion)

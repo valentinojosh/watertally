@@ -58,6 +58,7 @@ final class AppState: ObservableObject {
     let maxButtons = Limits.maxButtons
 
     private var cancellables = Set<AnyCancellable>()
+    private var healthWrites = Set<UUID>()
     private var lastActiveDay = Calendar.current.startOfDay(for: Date())
 
     // MARK: Derived values
@@ -358,11 +359,7 @@ final class AppState: ObservableObject {
 
         if showUndo { undoEntry = UndoEntry(id: log.id, ounces: fluidOunces, date: timestamp) }
 
-        if shouldSyncToHealthKit {
-            healthKitManager.save([log]) { [weak self] saved in
-                if saved.contains(log.id) { self?.markSynced(ids: saved) }
-            }
-        }
+        if shouldSyncToHealthKit { syncLog(log) }
         return log.id
     }
 
@@ -379,25 +376,54 @@ final class AppState: ObservableObject {
         }
     }
 
-    func updateLog(id: UUID, newAmount: Double, date: Date) {
-        guard newAmount >= Limits.minLogOunces && newAmount <= Limits.maxLogOunces else { return }
-        let key = dateKey(for: date)
-        guard let index = logs[key]?.firstIndex(where: { $0.id == id }) else { return }
+    func updateLog(_ log: WaterLog, newAmount: Double, time: Date, completion: @escaping (String?) -> Void) {
+        let key = dateKey(for: log.timestamp)
+        guard let previous = logs[key]?.first(where: { $0.id == log.id }),
+              previous.timestamp == log.timestamp, previous.fluidOunces == log.fluidOunces else {
+            completion("This entry changed. Reopen it to edit.")
+            return
+        }
+        guard (Limits.minLogOunces...Limits.maxLogOunces).contains(newAmount),
+              let updated = previous.edited(ounces: newAmount, time: time),
+              dateKey(for: updated.timestamp) == key else {
+            completion("Choose a valid time on the original day.")
+            return
+        }
+        guard updated != previous else { completion(nil); return }
+        guard !healthWrites.contains(log.id) else {
+            completion("This entry is syncing. Try again in a moment.")
+            return
+        }
 
-        let previous = logs[key]![index]
-        logs[key]![index].fluidOunces = newAmount
-        logs[key]![index].syncedToHealthKit = false
-        let updated = logs[key]![index]
-        persistLogs()
-
-        if shouldSyncToHealthKit {
-            if previous.syncedToHealthKit {
-                healthKitManager.replace(log: updated, previous: previous) { [weak self] ok in
-                    if ok { self?.markSynced(ids: [id]) }
-                }
-            } else {
-                healthKitManager.save([updated]) { [weak self] saved in self?.markSynced(ids: saved) }
+        func commit(replacing sample: WaterLog? = nil) {
+            guard let index = self.logs[key]?.firstIndex(of: previous) else {
+                completion("This entry changed. Reopen it to edit.")
+                return
             }
+            self.logs[key]![index] = updated
+            self.persistLogs()
+            if self.shouldSyncToHealthKit { self.syncLog(updated, replacing: sample) }
+            completion(nil)
+        }
+
+        guard previous.syncedToHealthKit && updated.timestamp != previous.timestamp else {
+            commit(replacing: previous.syncedToHealthKit ? previous : nil)
+            return
+        }
+        // A pending save cannot distinguish a new entry from a replacement. Only proceed
+        // once Health confirms removal by our UUID, never by a guessed time and amount.
+        guard shouldSyncToHealthKit else {
+            completion("Turn on Apple Health sync to change the time of this synced entry.")
+            return
+        }
+        healthWrites.insert(log.id)
+        healthKitManager.delete(log: previous, allowLegacyMatch: false) { removed in
+            self.healthWrites.remove(log.id)
+            guard removed else {
+                completion("Couldn’t replace this entry in Apple Health. No changes were saved.")
+                return
+            }
+            commit()
         }
     }
 
@@ -408,6 +434,19 @@ final class AppState: ObservableObject {
     }
 
     // MARK: Apple Health
+
+    private func syncLog(_ log: WaterLog, replacing previous: WaterLog? = nil) {
+        healthWrites.insert(log.id)
+        let finish: (Bool) -> Void = { [weak self] ok in
+            self?.healthWrites.remove(log.id)
+            if ok { self?.markSynced(ids: [log.id]) }
+        }
+        if let previous {
+            healthKitManager.replace(log: log, previous: previous, completion: finish)
+        } else {
+            healthKitManager.save([log]) { finish($0.contains(log.id)) }
+        }
+    }
 
     private func markSynced(ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
@@ -425,12 +464,15 @@ final class AppState: ObservableObject {
     /// sync was turned on). Safe to call repeatedly: only unsynced entries are sent.
     func syncPendingLogsToHealthKit(completion: (() -> Void)? = nil) {
         guard shouldSyncToHealthKit, !isSyncingHealthKit else { completion?(); return }
-        let pending = logs.values.flatMap { $0 }.filter { !$0.syncedToHealthKit }
+        let pending = logs.values.flatMap { $0 }.filter { !$0.syncedToHealthKit && !healthWrites.contains($0.id) }
         guard !pending.isEmpty else { completion?(); return }
 
         isSyncingHealthKit = true
+        let ids = pending.map(\.id)
+        healthWrites.formUnion(ids)
         healthKitManager.save(pending) { [weak self] saved in
             guard let self else { return }
+            self.healthWrites.subtract(ids)
             self.markSynced(ids: saved)
             self.isSyncingHealthKit = false
             completion?()

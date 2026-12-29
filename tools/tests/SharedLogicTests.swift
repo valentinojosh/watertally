@@ -51,6 +51,40 @@ check(SharedStore.loadLogs() == nil, "unreadable -> nil")
 check(d.data(forKey: SharedStore.Key.logsBackup) != nil, "unreadable data was backed up")
 d.removePersistentDomain(forName: AppInfo.appGroup)
 
+// --- History editing: the picker date is irrelevant, even across a DST boundary.
+do {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    func date(_ day: Int, _ hour: Int, _ minute: Int, _ second: Int = 0) -> Date {
+        calendar.date(from: DateComponents(year: 2024, month: 3, day: day,
+                                           hour: hour, minute: minute, second: second))!
+    }
+    let entry = WaterLog(fluidOunces: 8, timestamp: date(10, 9, 15, 32), buttonName: "Glass",
+                         syncedToHealthKit: true)
+    func edit(_ hour: Int, _ minute: Int, ounces: Double = 8) -> WaterLog? {
+        entry.edited(ounces: ounces, time: date(11, hour, minute), calendar: calendar)
+    }
+    check(edit(9, 15) == entry, "no-op preserves seconds and sync status")
+    check(edit(9, 15, ounces: 12)?.timestamp == entry.timestamp, "amount edit preserves timestamp")
+    check(edit(2, 30) == nil, "reject missing local time on spring-forward day")
+    check(edit(0, 0)?.timestamp == date(10, 0, 0), "midnight stays on original day")
+    let later = edit(23, 59)!
+    check(later.timestamp == date(10, 23, 59) && !later.syncedToHealthKit, "new time needs sync")
+    check(later.id == entry.id && later.buttonName == entry.buttonName && later.fluidOunces == 8,
+          "time edit preserves identity, type and amount")
+    let earlier = edit(1, 45, ounces: 12)!
+    check(earlier.timestamp == date(10, 1, 45) && earlier.fluidOunces == 12, "combined edit")
+    let key = DayKey.string(for: later.timestamp)
+    SharedStore.saveLogs([key: [later]])
+    check(SharedStore.loadLogs()?[key] == [later], "edited entry survives storage round trip")
+    d.removePersistentDomain(forName: AppInfo.appGroup)
+
+    let secondOneThirty = ISO8601DateFormatter().date(from: "2024-11-03T01:30:45-08:00")!
+    let repeated = WaterLog(fluidOunces: 8, timestamp: secondOneThirty, buttonName: "Glass")
+    check(repeated.edited(ounces: 8, time: date(11, 1, 30), calendar: calendar) == repeated,
+          "unchanged repeated hour preserves the exact occurrence")
+}
+
 // --- Streaks
 let cal = Calendar.current
 let today = cal.startOfDay(for: Date())
