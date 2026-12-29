@@ -154,3 +154,82 @@ jobs:
             evidence/*.png
           if-no-files-found: error
           retention-days: 3
+
+      - name: Verify and package the ARM64 simulator app for Appetize
+        timeout-minutes: 10
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Exporting Water Tally from $GITHUB_SHA"
+          python3 - <<'PY'
+          import os, plistlib, re, subprocess, sys, zipfile
+          from pathlib import Path
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          product = "Build/Products/Debug-iphonesimulator/WaterTally.app"
+
+          def inspect(app):
+              binaries = set(app.rglob("*.dylib"))
+              widget = app / "PlugIns/WaterTallyWidgetsExtension.appex"
+              for bundle in [app, widget, *app.rglob("*.framework")]:
+                  info = plistlib.loads((bundle / "Info.plist").read_bytes())
+                  if bundle in (app, widget) and "iPhoneSimulator" not in info["CFBundleSupportedPlatforms"]:
+                      sys.exit(f"Expected simulator bundle: {bundle}")
+                  executable = bundle / info["CFBundleExecutable"]
+                  if not executable.is_file() or not os.access(executable, os.X_OK):
+                      sys.exit(f"Missing executable: {executable}")
+                  binaries.add(executable)
+              if not (app / "Assets.car").stat().st_size:
+                  sys.exit("Empty app asset catalog")
+
+              compatible = True
+              for binary in sorted(binaries):
+                  archs = subprocess.check_output(["xcrun", "lipo", "-archs", binary], text=True).split()
+                  print(binary.relative_to(app), archs, flush=True)
+                  if "arm64" not in archs:
+                      compatible = False
+                      continue
+                  # Device and simulator binaries can both contain arm64.
+                  build = subprocess.check_output(
+                      ["xcrun", "vtool", "-arch", "arm64", "-show-build", binary], text=True)
+                  if not re.search(r"platform\s+IOSSIMULATOR\b", build):
+                      sys.exit(f"Expected iOS Simulator platform for {binary}: {build}")
+                  links = subprocess.check_output(
+                      ["xcrun", "otool", "-arch", "arm64", "-L", binary], text=True)
+                  for dependency in re.findall(r"@rpath/(\S+)", links):
+                      if dependency.endswith(".debug.dylib") or ".framework/" in dependency:
+                          roots = [binary.parent, binary.parent / "Frameworks", app / "Frameworks"]
+                          if not any((root / dependency).is_file() for root in roots):
+                              sys.exit(f"Missing {dependency} required by {binary}")
+              return compatible
+
+          app = temp / "DerivedData" / product
+          if not inspect(app):
+              print("Building a separate ARM64 simulator product", flush=True)
+              output = temp / "AppetizeDerivedData"
+              subprocess.run([
+                  "xcodebuild", "-project", "WaterTally.xcodeproj", "-scheme", "WaterTally",
+                  "-configuration", "Debug", "-sdk", "iphonesimulator",
+                  "-destination", "generic/platform=iOS Simulator", "-derivedDataPath", output,
+                  "ARCHS=arm64", "ONLY_ACTIVE_ARCH=NO", "CODE_SIGNING_ALLOWED=NO", "build", "-quiet"
+              ], check=True)
+              app = output / product
+              if not inspect(app):
+                  sys.exit("ARM64 simulator slice missing after rebuild. See component list above.")
+
+          archive = temp / "WaterTally-Appetize.zip"
+          subprocess.run(["ditto", "-c", "-k", "--norsrc", "--keepParent", app, archive], check=True)
+          with zipfile.ZipFile(archive) as package:
+              files = {p.relative_to(app.parent).as_posix() for p in app.rglob("*") if p.is_file()}
+              if package.testzip() or files != {n for n in package.namelist() if not n.endswith("/")}:
+                  sys.exit("Archive integrity or bundle layout check failed")
+          print(f"Verified {archive.name} with {len(files)} files")
+          PY
+
+      - name: Upload Appetize simulator bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: WaterTally-Appetize
+          path: ${{ runner.temp }}/WaterTally-Appetize.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
